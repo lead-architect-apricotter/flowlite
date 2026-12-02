@@ -33,7 +33,7 @@ fn no_frontend_reaches_into_another() {
 
     for frontend in FRONTENDS {
         for file in files_under(&Path::new("src").join(frontend), "rs") {
-            let path = file.to_string_lossy().to_string();
+            let path = file.to_string_lossy().replace('\\', "/");
             let source = std::fs::read_to_string(&file).unwrap();
 
             for (offset, line) in source.lines().enumerate() {

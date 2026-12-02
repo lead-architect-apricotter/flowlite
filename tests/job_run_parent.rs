@@ -22,8 +22,11 @@ fn project_dir() -> PathBuf {
 /// The binary is named by absolute path because a task command runs under `sh -c` with
 /// whatever PATH the server inherited, which in a test is not this build's target directory.
 fn parent_yaml() -> String {
+    // Forward slashes: a Windows path's backslashes would be read by the shell as escapes.
+    let binary = BINARY.replace('\\', "/");
+
     format!(
-        "id: parent\nname: Parent\ntasks:\n  - id: launch\n    timeout: 60\n    command: {BINARY} job submit child --wait\n",
+        "id: parent\nname: Parent\ntasks:\n  - id: launch\n    timeout: 60\n    command: {binary} job submit child --wait\n",
     )
 }
 
