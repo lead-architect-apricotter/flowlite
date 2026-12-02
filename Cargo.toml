@@ -75,5 +75,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# CreatePipe, for the test that stands in for the terminal a server's stdin would be.
+windows-sys = { version = "0.61", features = ["Win32_System_Pipes"] }
+
 [dev-dependencies]
 tokio = { version = "1.52.3", features = ["test-util"] }

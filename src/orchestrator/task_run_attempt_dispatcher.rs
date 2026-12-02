@@ -798,7 +798,25 @@ mod tests {
     use crate::test_support::{a_stdin_nothing_writes_to, read_command_file};
     use crate::test_support::{reading_the_environment, writing_the_environment};
     use std::collections::BTreeMap;
-    use std::os::unix::ffi::OsStringExt;
+
+    /// `NOT_UTF8_` and then a byte (Unix) or a lone surrogate (Windows) that no valid text
+    /// can spell, each platform's way of being undecodable.
+    #[cfg(unix)]
+    fn a_name_that_is_not_unicode() -> std::ffi::OsString {
+        use std::os::unix::ffi::OsStringExt;
+
+        std::ffi::OsString::from_vec(b"NOT_UTF8_\xff".to_vec())
+    }
+
+    #[cfg(windows)]
+    fn a_name_that_is_not_unicode() -> std::ffi::OsString {
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut name: Vec<u16> = "NOT_UTF8_".encode_utf16().collect();
+        name.push(0xD800);
+
+        std::ffi::OsString::from_wide(&name)
+    }
 
     /// Calls `should_stay_queued` rather than the whole chain on purpose: falling through
     /// it spawns a real process, which is what these tests are about avoiding.
@@ -938,7 +956,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command(
             job_run.id,
-            &format!("sleep 1; echo survived > {}", survived.display()),
+            &format!("sleep 1; echo survived > {}", crate::test_support::sh_path(&survived)),
             3600,
         ).await;
 
@@ -1235,7 +1253,7 @@ mod tests {
             job_run.id,
             &format!(
                 "printf '%s' \"$FLOWLITE_PARAM_REGION $PYTHONUNBUFFERED $FLOWLITE_JOB_RUN_ID\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             [("PYTHONUNBUFFERED".to_string(), "1".to_string())].into_iter().collect(),
             "",
@@ -1280,7 +1298,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_secret_env(
             job_run.id,
-            &format!("printf '%s' \"$WAREHOUSE_PW\" > {}", seen_path.display()),
+            &format!("printf '%s' \"$WAREHOUSE_PW\" > {}", crate::test_support::sh_path(&seen_path)),
             [("WAREHOUSE_PW".to_string(), "warehouse_pw".to_string())].into_iter().collect(),
         ).await;
 
@@ -1333,7 +1351,7 @@ mod tests {
             job_run.id,
             &format!(
                 "printf '%s|%s' \"$FLOWLITE_SMTP__PASSWORD\" \"$FLOWLITE_SECRETS__WAREHOUSE_PW\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             std::collections::BTreeMap::new(),
             "",
@@ -1373,7 +1391,7 @@ mod tests {
 
         // A name no valid UTF-8 can spell. Not FLOWLITE_-prefixed: the walk reads every
         // name before it looks at the prefix, so any one of them is enough.
-        let name = std::ffi::OsString::from_vec(b"NOT_UTF8_\xff".to_vec());
+        let name = a_name_that_is_not_unicode();
 
         unsafe { std::env::set_var(&name, "x") };
 
@@ -1385,7 +1403,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_env(
             job_run.id,
-            &format!("printf ok > {}", seen_path.display()),
+            &format!("printf ok > {}", crate::test_support::sh_path(&seen_path)),
             std::collections::BTreeMap::new(),
             "",
         ).await;
@@ -1424,7 +1442,7 @@ mod tests {
             job_run.id,
             &format!(
                 "printf '%s' \"$FLOWLITE_PROJECT_DIR\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             std::collections::BTreeMap::new(),
             "",
@@ -1468,7 +1486,7 @@ mod tests {
             job_run.id,
             &format!(
                 "printf '%s' \"$FLOWLITE_SCHEDULED_AT\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             std::collections::BTreeMap::new(),
             "",
@@ -1506,7 +1524,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command(
             job_run.id,
-            &format!("pwd > {}", seen_path.display()),
+            &crate::test_support::print_working_dir_to(&seen_path),
             3600,
         ).await;
 
@@ -1644,7 +1662,7 @@ mod tests {
             &format!(
                 // Renamed into place, so the file is never read half-written.
                 "{{ cat \"$FLOWLITE_PREVIOUS_ATTEMPT_LOG\"; cat \"$FLOWLITE_PREVIOUS_ATTEMPT_OUTPUT\"; }} > {0}.tmp && mv {0}.tmp {0}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             60,
         ).await;
@@ -1679,7 +1697,7 @@ mod tests {
             job_run.id,
             &format!(
                 "echo \"${{FLOWLITE_PREVIOUS_ATTEMPT_OUTPUT:-unset}} $(cat \"$FLOWLITE_PREVIOUS_ATTEMPT_LOG\")\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             60,
         ).await;
@@ -1725,7 +1743,7 @@ mod tests {
 
         let execute = db.insert_task_run_for_command_depending_on(
             job_run.id,
-            &format!("cat \"$FLOWLITE_INPUT_PLAN\" > {}", seen_path.display()),
+            &format!("cat \"$FLOWLITE_INPUT_PLAN\" > {}", crate::test_support::sh_path(&seen_path)),
             &["plan"],
         ).await;
 
@@ -1754,7 +1772,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_env(
             job_run.id,
-            &format!("pwd > {}", seen_path.display()),
+            &crate::test_support::print_working_dir_to(&seen_path),
             std::collections::BTreeMap::new(),
             &working_dir,
         ).await;
@@ -2006,7 +2024,7 @@ mod tests {
             job_run.id,
             &format!(
                 "read answer; printf '%s' \"read exited $?\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             3600,
         ).await;
@@ -2035,7 +2053,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_stdin(
             job_run.id,
-            &format!("cat > {}", seen_path.display()),
+            &format!("cat > {}", crate::test_support::sh_path(&seen_path)),
             "a prompt\nover two lines\n",
         ).await;
 
@@ -2063,7 +2081,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_stdin(
             job_run.id,
-            &format!("cat > {}", seen_path.display()),
+            &format!("cat > {}", crate::test_support::sh_path(&seen_path)),
             "run `date` against $HOME and \"quote\" it",
         ).await;
 
@@ -2097,7 +2115,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_stdin(
             job_run.id,
-            &format!("sleep 1; wc -c > {}", seen_path.display()),
+            &format!("sleep 1; wc -c > {}", crate::test_support::sh_path(&seen_path)),
             &stdin,
         ).await;
 

@@ -33,7 +33,7 @@ fn a_retry_reads_the_stderr_of_the_attempt_that_failed() {
 
     install_job(&dir, "flaky.yaml", FLAKY);
 
-    let mut server = ServerGuard::new(serve(&dir, 8141), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 8141), common::TERM);
 
     assert!(until(Duration::from_secs(10), || is_up(&dir)), "the server never came up");
 

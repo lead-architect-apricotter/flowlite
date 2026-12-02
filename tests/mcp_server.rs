@@ -86,7 +86,7 @@ impl McpClient {
         });
 
         McpClient {
-            server: ServerGuard::new(child, libc::SIGTERM),
+            server: ServerGuard::new(child, common::TERM),
             stdin: Some(stdin),
             lines,
             next_id: 1,
@@ -361,7 +361,7 @@ fn get_job_run_logs_returns_what_a_tasks_command_echoed() {
     let dir = project_dir("task-output");
     install_job(&dir, "echoer.yaml", "id: echoer\nname: Echoer\ntasks:\n  - id: say\n    command: echo mcp-task-output\n");
 
-    let mut server = ServerGuard::new(serve(&dir, 18230), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18230), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let submitted = flowlite(&dir, &["job", "submit", "echoer", "--wait", "--json"]);
@@ -397,7 +397,7 @@ fn a_long_stream_comes_back_truncated_carrying_the_marker() {
         "id: verbose\nname: Verbose\ntasks:\n  - id: say\n    command: \"echo 0123456789; echo abcdefghij 1>&2\"\n",
     );
 
-    let mut server = ServerGuard::new(serve(&dir, 18231), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18231), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let submitted = flowlite(&dir, &["job", "submit", "verbose", "--wait", "--json"]);
@@ -674,7 +674,7 @@ fn the_warning_block_appears_only_while_the_directory_is_unserved() {
     let warned_run: Value = serde_json::from_str(tool_text(&unserved)).unwrap();
     assert_eq!(warned_run["status"], json!("scheduled"), "{warned_run}");
 
-    let mut server = ServerGuard::new(serve(&dir, 18232), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18232), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let served = client.call_tool("submit_job", json!({ "job": "hello" }));
@@ -703,7 +703,7 @@ fn submitting_with_wait_seconds_against_a_served_directory_comes_back_settled() 
     let dir = project_dir("wait-submit-succeeds");
     install_job(&dir, "hello.yaml", HELLO);
 
-    let mut server = ServerGuard::new(serve(&dir, 18233), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18233), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let mut client = McpClient::start(&dir);
@@ -726,7 +726,7 @@ fn a_wait_that_expires_returns_the_run_still_running() {
     let dir = project_dir("wait-submit-expires");
     install_job(&dir, "sleeper.yaml", SLEEPER);
 
-    let mut server = ServerGuard::new(serve(&dir, 18234), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18234), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let mut client = McpClient::start(&dir);
@@ -755,7 +755,7 @@ fn get_job_run_with_wait_seconds_returns_the_settled_run() {
     let dir = project_dir("wait-get-job-run");
     install_job(&dir, "hello.yaml", HELLO);
 
-    let mut server = ServerGuard::new(serve(&dir, 18235), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18235), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let mut client = McpClient::start(&dir);
@@ -781,7 +781,7 @@ fn stop_job_run_with_wait_seconds_settles_a_running_run() {
     let dir = project_dir("wait-stop-running");
     install_job(&dir, "sleeper.yaml", SLEEPER);
 
-    let mut server = ServerGuard::new(serve(&dir, 18236), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18236), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let mut client = McpClient::start(&dir);
@@ -816,7 +816,7 @@ fn stop_job_run_without_wait_seconds_returns_the_same_job_run_shape() {
     let dir = project_dir("wait-stop-queued");
     install_job(&dir, "sleeper.yaml", SLEEPER);
 
-    let mut server = ServerGuard::new(serve(&dir, 18237), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18237), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let mut client = McpClient::start(&dir);
@@ -1088,7 +1088,7 @@ fn get_serve_status_reads_down_for_a_directory_nothing_is_serving() {
 fn get_serve_status_reads_up_and_names_the_port_for_a_served_directory() {
     let dir = project_dir("status-up");
 
-    let mut server = ServerGuard::new(serve(&dir, 18238), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18238), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let mut client = McpClient::start(&dir);

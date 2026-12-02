@@ -53,7 +53,7 @@ fn a_served_job_naming_an_undefined_secret_refuses_naming_job_task_and_secret() 
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
-        libc::SIGTERM,
+        common::TERM,
     );
 
     // The check runs before the bind, so a working one exits well within this - and if it

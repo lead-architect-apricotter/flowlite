@@ -152,7 +152,7 @@ fn a_served_directory_runs_a_file_submit_to_success() {
     let dir = project_dir("runs");
     let file = job_file(&dir, "hello.yaml", HELLO);
 
-    let mut server = ServerGuard::new(serve(&dir, 18220), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18220), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let out = flowlite(&dir, &["job", "submit", "-f", &file.to_string_lossy(), "--wait"]);
@@ -199,7 +199,7 @@ async fn the_run_page_shows_an_absent_job_as_text_rather_than_a_link() {
     let dir = project_dir("run-page");
     let file = job_file(&dir, "hello.yaml", HELLO);
 
-    let mut server = ServerGuard::new(serve(&dir, 18221), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18221), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let submitted = flowlite(
@@ -233,7 +233,7 @@ async fn the_page_for_an_absent_job_is_a_real_page() {
 
     let dir = project_dir("job-page");
 
-    let mut server = ServerGuard::new(serve(&dir, 18222), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18222), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let page = reqwest::get("http://127.0.0.1:18222/jobs/gone")

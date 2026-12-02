@@ -655,7 +655,10 @@ fn timeout_note(task_run_attempt_child: &TaskRunAttemptChild, now: DateTime<Utc>
 )]
 mod tests {
     use super::*;
-    use crate::test_support::{has_exited, read_command_file, read_pid_file, reading_the_environment};
+    use crate::test_support::reading_the_environment;
+    // Only the Unix-only tests read a file or a pid back from a command that execs or traps.
+    #[cfg(unix)]
+    use crate::test_support::{has_exited, read_command_file, read_pid_file};
     use std::time::Duration;
     use crate::crud::job_run::JobRunStatus;
     use crate::crud::task_run::TaskRunStatus;
@@ -1003,6 +1006,8 @@ mod tests {
     /// The point of the grace: a command asked to exit gets to finish what it was doing.
     /// It exits 0 from its trap and still settles Aborted, since it exited because it was
     /// told to.
+    // Unix only: the command traps SIGTERM, and Windows has no signal to send it (see process_tree).
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_stopped_command_is_given_its_grace_to_exit_cleanly() {
         let _environment = reading_the_environment();
@@ -1014,7 +1019,7 @@ mod tests {
         db.insert_job_run_stop(task_run_attempt.job_run_id).await;
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("trap 'echo cleaned > {}; exit 0' TERM; echo ready > {}; while true; do sleep 0.1; done", cleaned.display(), ready.display()),
+            &format!("trap 'echo cleaned > {}; exit 0' TERM; echo ready > {}; while true; do sleep 0.1; done", crate::test_support::sh_path(&cleaned), crate::test_support::sh_path(&ready)),
             Utc::now() + TimeDelta::seconds(3600),
         ).await;
 
@@ -1034,6 +1039,8 @@ mod tests {
     }
 
     /// A command that ignores SIGTERM is killed once the grace runs out, and not before.
+    // Unix only: the command traps SIGTERM, and Windows has no signal to send it (see process_tree).
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_command_that_ignores_sigterm_is_killed_when_the_grace_runs_out() {
         let _environment = reading_the_environment();
@@ -1044,7 +1051,7 @@ mod tests {
         db.insert_job_run_stop(task_run_attempt.job_run_id).await;
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("trap '' TERM; echo ready > {}; while true; do sleep 0.1; done", ready.display()),
+            &format!("trap '' TERM; echo ready > {}; while true; do sleep 0.1; done", crate::test_support::sh_path(&ready)),
             Utc::now() + TimeDelta::seconds(3600),
         ).await;
 
@@ -1063,6 +1070,8 @@ mod tests {
     }
 
     /// A timeout takes the same path as a stop, and keeps its own status.
+    // Unix only: the command traps SIGTERM, and Windows has no signal to send it (see process_tree).
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_timed_out_command_is_given_its_grace_too() {
         let _environment = reading_the_environment();
@@ -1073,7 +1082,7 @@ mod tests {
 
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("trap 'echo cleaned > {}; exit 0' TERM; echo ready > {}; while true; do sleep 0.1; done", cleaned.display(), ready.display()),
+            &format!("trap 'echo cleaned > {}; exit 0' TERM; echo ready > {}; while true; do sleep 0.1; done", crate::test_support::sh_path(&cleaned), crate::test_support::sh_path(&ready)),
             Utc::now() - TimeDelta::seconds(1),
         ).await;
 
@@ -1211,7 +1220,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command(
             job_run.id,
-            &format!("sleep 30 & echo $! > {}; wait", pid_file.display()),
+            &format!("sleep 30 & {}; wait", crate::test_support::write_pid_of("$!", &pid_file)),
             0,
         ).await;
 
@@ -1252,7 +1261,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command(
             job_run.id,
-            &format!("sleep 30 & echo $! > {}; wait", pid_file.display()),
+            &format!("sleep 30 & {}; wait", crate::test_support::write_pid_of("$!", &pid_file)),
             3600,
         ).await;
 
@@ -1453,6 +1462,7 @@ mod tests {
 
     /// The timeout note is written before the attempt settles. When that write failed, the
     /// process used to be dropped unsignalled and a command past its timeout ran on.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_timeout_whose_note_cannot_be_written_still_ends_the_command() {
         let db = TestDb::new().await;
@@ -1461,7 +1471,7 @@ mod tests {
 
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("echo $$ > {}; exec sleep 30", pid_file.display()),
+            &format!("echo $$ > {}; exec sleep 30", crate::test_support::sh_path(&pid_file)),
             Utc::now() - TimeDelta::seconds(1),
         ).await;
 
@@ -1601,6 +1611,7 @@ mod tests {
     /// Output written just before a timeout is still recorded, which is the case the
     /// inverted order exists for: the kill is what closes the pipe and gives the reader the
     /// EOF that `finish_reading` waits for.
+    #[cfg(unix)]
     #[tokio::test]
     async fn output_written_before_a_timeout_is_recorded() {
         let db = TestDb::new().await;
@@ -1610,7 +1621,7 @@ mod tests {
 
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("echo before the deadline; echo $$ > {}; exec sleep 30", wrote.display()),
+            &format!("echo before the deadline; echo $$ > {}; exec sleep 30", crate::test_support::sh_path(&wrote)),
             Utc::now() - TimeDelta::seconds(1),
         ).await;
 
@@ -1685,6 +1696,7 @@ mod tests {
     /// Unlike the other four writers this one holds a live process, so settling the row
     /// terminal without killing its group would leak the command it can no longer account
     /// for - the pid file proves the kill happened.
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_unclaimed_attempt_is_killed_and_settled_invalid() {
 
@@ -1695,7 +1707,7 @@ mod tests {
 
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("echo $$ > {}; exec sleep 30", pid_file.display()),
+            &format!("echo $$ > {}; exec sleep 30", crate::test_support::sh_path(&pid_file)),
             Utc::now() + TimeDelta::seconds(3600),
         ).await;
 

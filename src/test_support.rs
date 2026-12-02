@@ -18,6 +18,7 @@ use crate::orchestrator::job_run_releaser::JobRunReleaser;
 use crate::notifications::NotificationService;
 use crate::notifications::channel::NotificationChannels;
 use crate::crud::task_run_attempt_output::{group_task_run_attempt_output, SelectTaskRunAttemptOutputsData, SelectTaskRunAttemptOutputsDataFilter, SelectTaskRunAttemptOutputsDataSort, TaskRunAttemptOutputStream, TaskRunAttemptOutputStreams};
+use crate::orchestrator::process_tree::ProcessTree;
 use crate::orchestrator::task_run_attempt_children::{TaskRunAttemptChild, TaskRunAttemptChildren};
 use crate::orchestrator::task_run_attempt_reader::read_task_run_attempt_stream;
 use crate::orchestrator::task_run_attempt_dispatcher::TaskRunAttemptDispatcher;
@@ -85,21 +86,7 @@ pub fn a_stdin_nothing_writes_to() -> ServerStdin {
 
     let environment = writing_the_environment();
 
-    let mut ends = [0; 2];
-
-    // SAFETY: `dup` copies the current stdin so the drop below can put it back, `dup2` is
-    // the swap. Every fd here is owned by this guard.
-    let (read_end, write_end, original) = unsafe {
-        assert_eq!(libc::pipe(ends.as_mut_ptr()), 0, "could not open a pipe");
-
-        let original = libc::dup(0);
-        assert!(original >= 0, "could not copy this process's stdin");
-        assert!(libc::dup2(ends[0], 0) >= 0, "could not put the pipe on stdin");
-
-        (ends[0], ends[1], original)
-    };
-
-    ServerStdin { environment, read_end, write_end, original }
+    ServerStdin::swap(environment)
 }
 
 /// Holds the write end open for its whole life - a closed one would be the EOF this exists
@@ -107,11 +94,43 @@ pub fn a_stdin_nothing_writes_to() -> ServerStdin {
 pub struct ServerStdin {
     #[allow(dead_code)]
     environment: RwLockWriteGuard<'static, ()>,
+    #[cfg(unix)]
     read_end: i32,
+    #[cfg(unix)]
     write_end: i32,
+    #[cfg(unix)]
     original: i32,
+    #[cfg(windows)]
+    read_end: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(windows)]
+    write_end: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(windows)]
+    original: windows_sys::Win32::Foundation::HANDLE,
 }
 
+#[cfg(unix)]
+impl ServerStdin {
+    fn swap(environment: RwLockWriteGuard<'static, ()>) -> Self {
+
+        let mut ends = [0; 2];
+
+        // SAFETY: `dup` copies the current stdin so the drop below can put it back, `dup2` is
+        // the swap. Every fd here is owned by this guard.
+        let (read_end, write_end, original) = unsafe {
+            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0, "could not open a pipe");
+
+            let original = libc::dup(0);
+            assert!(original >= 0, "could not copy this process's stdin");
+            assert!(libc::dup2(ends[0], 0) >= 0, "could not put the pipe on stdin");
+
+            (ends[0], ends[1], original)
+        };
+
+        ServerStdin { environment, read_end, write_end, original }
+    }
+}
+
+#[cfg(unix)]
 impl Drop for ServerStdin {
     fn drop(&mut self) {
         // SAFETY: the three fds are this guard's own, and stdin is put back before the copy
@@ -121,6 +140,47 @@ impl Drop for ServerStdin {
             libc::close(self.original);
             libc::close(self.read_end);
             libc::close(self.write_end);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl ServerStdin {
+    fn swap(environment: RwLockWriteGuard<'static, ()>) -> Self {
+        use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetStdHandle};
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+
+        let mut read_end = std::ptr::null_mut();
+        let mut write_end = std::ptr::null_mut();
+
+        // SAFETY: both out-pointers are live, and the default security attributes and buffer
+        // size are asked for. std reads the standard input handle at each spawn, so replacing
+        // it is the same swap `dup2` is on Unix. Every handle here is owned by this guard.
+        let original = unsafe {
+            assert_ne!(CreatePipe(&mut read_end, &mut write_end, std::ptr::null(), 0), 0, "could not open a pipe");
+
+            let original = GetStdHandle(STD_INPUT_HANDLE);
+            assert_ne!(SetStdHandle(STD_INPUT_HANDLE, read_end), 0, "could not put the pipe on stdin");
+
+            original
+        };
+
+        ServerStdin { environment, read_end, write_end, original }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ServerStdin {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Console::{STD_INPUT_HANDLE, SetStdHandle};
+
+        // SAFETY: the two pipe handles are this guard's own, and stdin is put back before
+        // they are closed.
+        unsafe {
+            SetStdHandle(STD_INPUT_HANDLE, self.original);
+            CloseHandle(self.read_end);
+            CloseHandle(self.write_end);
         }
     }
 }
@@ -1093,13 +1153,13 @@ impl TestDb {
         command: &str,
         times_out_at: DateTime<Utc>,
     ) {
-        let mut child = Self::spawn(command);
+        let mut spawned = Self::spawn(command);
 
-        while child.try_wait().unwrap().is_none() {
+        while spawned.0.try_wait().unwrap().is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
 
-        self.hand_over(task_run_attempt, child, times_out_at, None).await;
+        self.hand_over(task_run_attempt, spawned, times_out_at, None).await;
     }
 
     /// Hands the monitor a process that is still running, with the deadline it is judged
@@ -1127,18 +1187,20 @@ impl TestDb {
         self.hand_over(task_run_attempt, child, Utc::now() + TimeDelta::hours(1), Some(idle_timeout)).await;
     }
 
-    fn spawn(command: &str) -> tokio::process::Child {
-        tokio::process::Command::new("sh")
+    fn spawn(command: &str) -> (tokio::process::Child, ProcessTree) {
+
+        let mut command_to_run = crate::orchestrator::shell::command("").unwrap();
+
+        command_to_run
             .arg("-c")
             .arg(command)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            // Its own group, as the dispatcher spawns it, so the monitor's signals reach
-            // the command the way they do in production.
-            .process_group(0)
-            .spawn()
-            .unwrap()
+            .kill_on_drop(true);
+
+        // In its own tree, as the dispatcher spawns it, so the monitor's signals reach the
+        // command the way they do in production.
+        ProcessTree::spawn(&mut command_to_run).unwrap()
     }
 
     /// Hands the child over the way TaskRunAttemptDispatcher does, readers and all — the
@@ -1147,7 +1209,7 @@ impl TestDb {
     async fn hand_over(
         &self,
         task_run_attempt: &TaskRunAttempt,
-        mut child: tokio::process::Child,
+        (mut child, process_group): (tokio::process::Child, ProcessTree),
         times_out_at: DateTime<Utc>,
         idle_timeout: Option<TimeDelta>,
     ) {
@@ -1177,7 +1239,7 @@ impl TestDb {
         self.children.insert(
             task_run_attempt.id,
             TaskRunAttemptChild {
-                process_group_id: child.id().map(|pid| pid as i32),
+                process_group,
                 child,
                 chunks,
                 readers,
@@ -1376,13 +1438,41 @@ pub async fn read_command_file(path: &std::path::Path) -> String {
     panic!("nothing was written to {}", path.display());
 }
 
+/// A path as it is written into shell source. A Windows path has backslashes, which the
+/// shell reads as escapes (`C:\Users\x\ready` becomes `C:Usersxready`); forward slashes
+/// reach the same file and survive.
+pub fn sh_path(path: &std::path::Path) -> String {
+    let text = path.display().to_string();
+
+    if cfg!(windows) { text.replace('\\', "/") } else { text }
+}
+
+/// Shell source that writes the working directory to `file`. A POSIX shell on Windows
+/// prints it in its own style (`/c/Users/...`), and `pwd -W` is the Windows one.
+pub fn print_working_dir_to(file: &std::path::Path) -> String {
+    let pwd = if cfg!(windows) { "pwd -W" } else { "pwd" };
+
+    format!("{pwd} > {}", sh_path(file))
+}
+
+/// Shell source that writes a pid to `file`, as a number the test can ask the operating
+/// system about: `variable` is `$!` (the last background job) or `$$` (the shell itself).
+/// A POSIX shell on Windows counts in its own pids, which are not Windows pids, and
+/// `/proc/<pid>/winpid` is the translation.
+pub fn write_pid_of(variable: &str, file: &std::path::Path) -> String {
+    if cfg!(windows) {
+        format!("cat /proc/{variable}/winpid > {}", sh_path(file))
+    } else {
+        format!("echo {variable} > {}", sh_path(file))
+    }
+}
+
 /// Whether the process is gone, waiting up to two seconds for it — a killed grandchild is
 /// reparented before it is reaped, so it does not disappear the instant the signal lands.
 pub async fn has_exited(pid: i32) -> bool {
 
     for _ in 0..2000 {
-        // Signal 0 checks for the process without sending anything.
-        if unsafe { libc::kill(pid, 0) } == -1 {
+        if process_is_gone(pid) {
             return true;
         }
 
@@ -1390,6 +1480,41 @@ pub async fn has_exited(pid: i32) -> bool {
     }
 
     false
+}
+
+#[cfg(unix)]
+fn process_is_gone(pid: i32) -> bool {
+    // Signal 0 checks for the process without sending anything.
+    let probe = unsafe { libc::kill(pid, 0) };
+
+    probe == -1
+}
+
+#[cfg(windows)]
+fn process_is_gone(pid: i32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+    };
+
+    // SYNCHRONIZE, the right to wait on the process.
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+
+    // SAFETY: the handle is checked, waited on without blocking, and closed here.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid as u32);
+
+        // A process that cannot be opened is one that no longer exists.
+        if process.is_null() {
+            return true;
+        }
+
+        let exited = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+
+        CloseHandle(process);
+
+        exited
+    }
 }
 
 

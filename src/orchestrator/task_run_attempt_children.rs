@@ -230,7 +230,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command(
             job_run.id,
-            &format!("sleep 30 & echo $! > {}; wait", pid_file.display()),
+            &format!("sleep 30 & {}; wait", crate::test_support::write_pid_of("$!", &pid_file)),
             3600,
         ).await;
 
@@ -254,6 +254,8 @@ mod tests {
 
     /// Every command gets SIGTERM together and the same grace, so shutting down with a
     /// cooperative command costs the moment it takes to exit, not the whole grace.
+    // Unix only: the command traps SIGTERM, and Windows has no signal to send it (see process_tree).
+    #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_lets_a_command_exit_cleanly_before_the_grace_runs_out() {
 
@@ -268,7 +270,7 @@ mod tests {
 
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("trap 'echo cleaned > {}; exit 0' TERM; echo ready > {}; while true; do sleep 0.1; done", cleaned.display(), ready.display()),
+            &format!("trap 'echo cleaned > {}; exit 0' TERM; echo ready > {}; while true; do sleep 0.1; done", crate::test_support::sh_path(&cleaned), crate::test_support::sh_path(&ready)),
             chrono::Utc::now() + chrono::TimeDelta::seconds(3600),
         ).await;
 
@@ -281,6 +283,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&cleaned).unwrap().trim(), "cleaned");
     }
 
+    // Unix only: the command traps SIGTERM, and Windows has no signal to send it (see process_tree).
+    #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_kills_a_command_that_ignores_sigterm_once_the_grace_runs_out() {
 
@@ -294,7 +298,7 @@ mod tests {
 
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("trap '' TERM; echo $$ > {}; while true; do sleep 0.1; done", pid_file.display()),
+            &format!("trap '' TERM; {}; while true; do sleep 0.1; done", crate::test_support::write_pid_of("$$", &pid_file)),
             chrono::Utc::now() + chrono::TimeDelta::seconds(3600),
         ).await;
 

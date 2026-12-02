@@ -44,7 +44,7 @@ fn a_run_interrupted_by_a_shutdown_resumes_when_serve_starts_again() {
 
     install_job(&dir, "resumable.yaml", &resumable_yaml(&started));
 
-    let mut first = ServerGuard::new(serve(&dir, 8143), libc::SIGTERM);
+    let mut first = ServerGuard::new(serve(&dir, 8143), common::TERM);
 
     assert!(until(Duration::from_secs(10), || is_up(&dir)), "the first server never came up");
 
@@ -58,7 +58,7 @@ fn a_run_interrupted_by_a_shutdown_resumes_when_serve_starts_again() {
 
     first.stop();
 
-    let mut second = ServerGuard::new(serve(&dir, 8143), libc::SIGTERM);
+    let mut second = ServerGuard::new(serve(&dir, 8143), common::TERM);
 
     assert!(until(Duration::from_secs(10), || is_up(&dir)), "the second server never came up");
 

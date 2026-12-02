@@ -34,7 +34,7 @@ fn a_task_that_goes_quiet_is_timed_out_at_its_idle_timeout() {
 
     install_job(&dir, "quiet.yaml", QUIET);
 
-    let mut server = ServerGuard::new(serve(&dir, 8142), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 8142), common::TERM);
 
     assert!(until(Duration::from_secs(10), || is_up(&dir)), "the server never came up");
 
