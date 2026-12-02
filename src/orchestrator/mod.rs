@@ -7,6 +7,8 @@ pub mod recovery;
 pub mod job_run_monitor;
 pub mod task_run_dispatcher;
 pub mod task_run_monitor;
+pub mod process_tree;
+pub mod shell;
 pub mod task_run_attempt_children;
 pub mod task_run_attempt_dispatcher;
 pub mod task_run_attempt_env;

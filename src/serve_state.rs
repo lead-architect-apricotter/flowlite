@@ -1,5 +1,4 @@
-use std::fs::{File, OpenOptions};
-use std::os::unix::io::AsRawFd;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -151,21 +150,14 @@ pub fn status(project_dir: &Path) -> Result<ServeStatus> {
 /// failure to report rather than an answer to the question.
 fn take_lock(file: &File, path: &Path) -> Result<bool> {
 
-    // SAFETY: flock takes a descriptor and an int and touches nothing else. The
-    // descriptor is owned by `file`, which outlives the call.
-    let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-
-    if taken == 0 {
-        return Ok(true);
-    }
-
-    let error = std::io::Error::last_os_error();
-
-    // EWOULDBLOCK and EAGAIN are the same value on both Linux and macOS, so this one arm
-    // covers "somebody has it" on either.
-    match error.raw_os_error() {
-        Some(libc::EWOULDBLOCK) => Ok(false),
-        _ => Err(error).with_context(|| format!("Failed to lock {}", path.display())),
+    // `File::try_lock` is flock on Unix and LockFileEx on Windows, both exclusive and both
+    // held by the descriptor or handle, so dropping the file releases the lock on either.
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("Failed to lock {}", path.display()))
+        }
     }
 }
 
