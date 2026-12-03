@@ -48,7 +48,7 @@ fn a_served_directory_trims_a_jobs_history_to_its_keep_runs() {
     let dir = project_dir("keep-runs");
     install_job(&dir, "hello.yaml", HELLO_KEEPING_TWO);
 
-    let mut server = ServerGuard::new(serve(&dir, 18240), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 18240), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let mut submitted = Vec::new();

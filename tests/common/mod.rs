@@ -87,11 +87,28 @@ pub fn is_up(dir: &Path) -> bool {
     matches!(status(dir), Ok(ServeStatus::Up(_)))
 }
 
+/// How a test asks a server to stop. Unix has signals; Windows has none that reach a
+/// process with no console, so there a `Signal` is only a name, and `ServerGuard::stop`
+/// ends the process outright whichever one was asked for.
+#[cfg(unix)]
+pub type Signal = libc::c_int;
+#[cfg(unix)]
+pub const TERM: Signal = libc::SIGTERM;
+#[cfg(unix)]
+pub const KILL: Signal = libc::SIGKILL;
+
+#[cfg(windows)]
+pub type Signal = i32;
+#[cfg(windows)]
+pub const TERM: Signal = 15;
+#[cfg(windows)]
+pub const KILL: Signal = 9;
+
 /// Guard that ensures a spawned server process is killed and reaped, even if assertions fail.
 /// Tolerates an already-dead process (e.g., one deliberately killed with SIGKILL).
 pub struct ServerGuard {
     child: Child,
-    signal: libc::c_int,
+    signal: Signal,
     /// Set once the child is known reaped - either `stop` signalled and reaped it, or
     /// `wait_for_exit` observed it exit on its own - so `Drop` knows the pid is no longer
     /// this child's to signal. Once a wait call returns, the OS is free to hand that pid to
@@ -100,7 +117,7 @@ pub struct ServerGuard {
 }
 
 impl ServerGuard {
-    pub fn new(child: Child, signal: libc::c_int) -> Self {
+    pub fn new(child: Child, signal: Signal) -> Self {
         ServerGuard { child, signal, stopped: false }
     }
 
@@ -116,8 +133,17 @@ impl ServerGuard {
             return;
         }
 
-        // SAFETY: kill takes two integers and touches no memory of ours.
-        unsafe { libc::kill(self.child.id() as libc::pid_t, self.signal) };
+        #[cfg(unix)]
+        {
+            // SAFETY: kill takes two integers and touches no memory of ours.
+            unsafe { libc::kill(self.child.id() as libc::pid_t, self.signal) };
+        }
+
+        #[cfg(windows)]
+        {
+            let _ = self.signal;
+            let _ = self.child.kill();
+        }
 
         let _ = self.child.wait();
         self.stopped = true;

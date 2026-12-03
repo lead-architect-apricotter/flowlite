@@ -21,7 +21,7 @@ fn every_template_is_rendered_or_extended() {
     let mut orphans = Vec::new();
 
     for template in files_under(Path::new("templates"), "html") {
-        let path = template.strip_prefix("templates").unwrap().to_string_lossy().to_string();
+        let path = template.strip_prefix("templates").unwrap().to_string_lossy().replace('\\', "/");
 
         // Rendered by a struct, or used as the layout another template extends.
         let rendered = rust.contains(&format!("template(path = \"{path}\""));

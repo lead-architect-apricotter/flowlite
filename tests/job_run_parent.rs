@@ -22,8 +22,11 @@ fn project_dir() -> PathBuf {
 /// The binary is named by absolute path because a task command runs under `sh -c` with
 /// whatever PATH the server inherited, which in a test is not this build's target directory.
 fn parent_yaml() -> String {
+    // Forward slashes: a Windows path's backslashes would be read by the shell as escapes.
+    let binary = BINARY.replace('\\', "/");
+
     format!(
-        "id: parent\nname: Parent\ntasks:\n  - id: launch\n    timeout: 60\n    command: {BINARY} job submit child --wait\n",
+        "id: parent\nname: Parent\ntasks:\n  - id: launch\n    timeout: 60\n    command: {binary} job submit child --wait\n",
     )
 }
 
@@ -44,7 +47,7 @@ fn a_run_submitted_by_a_task_names_its_parent_and_is_named_by_it() {
     install_job(&dir, "child.yaml", CHILD);
     install_job(&dir, "parent.yaml", &parent_yaml());
 
-    let mut server = ServerGuard::new(serve(&dir, 8139), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 8139), common::TERM);
 
     assert!(until(Duration::from_secs(10), || is_up(&dir)), "the server never came up");
 
@@ -80,7 +83,7 @@ fn stopping_a_run_stops_the_run_its_task_submitted() {
     install_job(&dir, "child.yaml", SLOW_CHILD);
     install_job(&dir, "parent.yaml", &parent_yaml());
 
-    let mut server = ServerGuard::new(serve(&dir, 8140), libc::SIGTERM);
+    let mut server = ServerGuard::new(serve(&dir, 8140), common::TERM);
 
     assert!(until(Duration::from_secs(10), || is_up(&dir)), "the server never came up");
 

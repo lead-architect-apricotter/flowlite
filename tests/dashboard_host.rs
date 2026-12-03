@@ -37,7 +37,7 @@ fn with_auth(dir: &Path, fake: &FakeIdp) {
 }
 
 fn started(dir: &Path, port: u16) -> ServerGuard {
-    let server = ServerGuard::new(serve(dir, port), libc::SIGTERM);
+    let server = ServerGuard::new(serve(dir, port), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(dir)), "the server never came up");
     server
 }
@@ -98,7 +98,7 @@ fn a_wider_bind_without_auth_warns_as_it_starts() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
-        libc::SIGTERM,
+        common::TERM,
     );
 
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");

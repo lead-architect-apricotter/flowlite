@@ -48,7 +48,6 @@ chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = { version = "0.10.4", features = ["serde"] }
 validator = { version = "0.20.0", features = ["derive"] }
 cron = { version = "0.17.0", features = ["serde"] }
-libc = "0.2.186"
 lettre = { version = "0.11.23", default-features = false, features = ["smtp-transport", "builder", "tokio1-rustls-tls"] }
 # rustls-no-provider, plus ring below, so the tree keeps the one crypto provider lettre
 # already brings rather than also building aws-lc-rs and its C toolchain. `form` is the
@@ -60,6 +59,25 @@ rustls = { version = "0.23.44", default-features = false, features = ["ring", "s
 # from the argument structs) and `transport-io` (stdin/stdout). None of the HTTP or auth
 # features are on, so this adds no TLS provider and no HTTP client to the tree.
 rmcp = { version = "3.3.0", default-features = false, features = ["server", "macros", "transport-io"] }
+
+# Unix: killpg to end a command's process group, and sysctl for the boot time. Windows has
+# neither, and ends a command's tree with a job object instead.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.186"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# CreatePipe, for the test that stands in for the terminal a server's stdin would be.
+windows-sys = { version = "0.61", features = ["Win32_System_Pipes"] }
 
 [dev-dependencies]
 tokio = { version = "1.52.3", features = ["test-util"] }

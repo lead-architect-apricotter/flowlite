@@ -47,7 +47,7 @@ fn is_down(dir: &Path) -> bool {
 fn a_sigkilled_server_reads_as_down_even_though_its_state_file_remains() {
     let dir = project_dir("sigkill");
 
-    let mut child = ServerGuard::new(serve(&dir, 18201), libc::SIGKILL);
+    let mut child = ServerGuard::new(serve(&dir, 18201), common::KILL);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     // Pin the other half of the feature before tearing anything down: the state file is
@@ -74,7 +74,7 @@ fn a_sigkilled_server_reads_as_down_even_though_its_state_file_remains() {
 fn a_second_serve_on_one_project_dir_refuses_to_start() {
     let dir = project_dir("second");
 
-    let mut child = ServerGuard::new(serve(&dir, 18202), libc::SIGTERM);
+    let mut child = ServerGuard::new(serve(&dir, 18202), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let second = Command::new(BINARY)
@@ -96,7 +96,7 @@ fn a_second_serve_on_one_project_dir_refuses_to_start() {
 fn a_stopped_server_leaves_the_directory_startable_again() {
     let dir = project_dir("restart");
 
-    let mut first = ServerGuard::new(serve(&dir, 18204), libc::SIGTERM);
+    let mut first = ServerGuard::new(serve(&dir, 18204), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the server never came up");
 
     let ServeStatus::Up(first_state) = status(&dir).unwrap() else {
@@ -106,7 +106,7 @@ fn a_stopped_server_leaves_the_directory_startable_again() {
     first.stop();
     assert!(until(Duration::from_secs(30), || is_down(&dir)));
 
-    let mut second = ServerGuard::new(serve(&dir, 18204), libc::SIGTERM);
+    let mut second = ServerGuard::new(serve(&dir, 18204), common::TERM);
     assert!(until(Duration::from_secs(30), || is_up(&dir)), "the restart never came up");
 
     // The case a lock alone does not save you from: without clearing the old state file

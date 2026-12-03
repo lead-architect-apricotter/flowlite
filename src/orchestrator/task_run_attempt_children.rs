@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use crate::crud::task_run_attempt::TaskRunAttemptStatus;
+use crate::orchestrator::process_tree::ProcessTree;
 use crate::orchestrator::task_run_attempt_reader::TaskRunAttemptOutputChunk;
 use tokio::process::Child;
 use tokio::sync::Mutex;
@@ -14,10 +15,10 @@ use tokio::task::JoinHandle;
 /// The child process of one task run attempt, kept alive between polls.
 pub struct TaskRunAttemptChild {
     pub child: Child,
-    /// The group every signal goes to - the pid of the sh that was spawned, which the
-    /// dispatcher made a group leader. Kept rather than read off `child`, which answers
-    /// `None` once the leader is reaped while the rest of its group may still be running.
-    pub process_group_id: Option<i32>,
+    /// The unit every signal goes to: the process group (Unix) or job object (Windows) the
+    /// shell was spawned as the root of. Kept rather than read off `child`, which answers
+    /// `None` once the leader is reaped while the rest of its tree may still be running.
+    pub process_group: ProcessTree,
     /// Everything the readers have delivered and the monitor has not recorded yet.
     ///
     /// `recv` returning None is how the monitor learns both readers reached EOF, so the
@@ -32,13 +33,13 @@ pub struct TaskRunAttemptChild {
     /// every read - including those past `max_stream_bytes`, which send nothing - so the
     /// monitor cannot mistake a command whose output the cap is dropping for a silent one.
     pub last_output_at: Arc<AtomicI64>,
-    /// Set once the monitor has sent the group SIGTERM; see `Termination`.
+    /// Set once the monitor has asked the group to exit; see `Termination`.
     pub terminating: Option<Termination>,
 }
 
 
 /// An attempt the monitor has asked to exit: the status it will settle as however it then
-/// exits, and when whatever is left of its group gets SIGKILL.
+/// exits, and when whatever is left of its group is killed.
 pub struct Termination {
     pub status: TaskRunAttemptStatus,
     pub kill_at: DateTime<Utc>,
@@ -62,12 +63,12 @@ impl TaskRunAttemptChild {
 
     /// Kills the command's whole process group, not just the process flowlite spawned.
     ///
-    /// `sh -c` execs only for a single command; for anything with a `;`, a pipe or a
+    /// The shell execs only for a single command; for anything with a `;`, a pipe or a
     /// background job it forks, so signalling the child alone leaves the real work
-    /// running. TaskRunAttemptDispatcher puts every attempt in its own group, whose id is
-    /// the pid of the sh it spawned. The kill that follows reaps that sh.
+    /// running. TaskRunAttemptDispatcher puts every attempt in its own `ProcessTree`. The
+    /// kill that follows reaps the shell.
     pub async fn kill_process_group(&mut self) {
-        kill_process_group(self.process_group_id, &mut self.child).await;
+        kill_process_group(&self.process_group, &mut self.child).await;
     }
 
     /// Whether the command has gone its whole idle timeout without writing anything.
@@ -85,30 +86,18 @@ impl TaskRunAttemptChild {
     /// Asks the command's whole process group to exit, which most tools do cleanly: an
     /// agent finishes its write, git releases its lock.
     pub fn terminate_process_group(&self) {
-        self.signal_process_group(libc::SIGTERM);
+        self.process_group.terminate();
     }
 
-    /// Whether nothing of the command is left - the sh reaped, and no process of its group
-    /// still running. The group can outlive its leader: a grandchild cleaning up after
-    /// SIGTERM is still in it.
+    /// Whether nothing of the command is left - the shell reaped, and no process of its
+    /// group still running. The group can outlive its leader: a grandchild cleaning up
+    /// after the request to exit is still in it.
     pub fn process_group_is_gone(&mut self) -> bool {
 
         // Reaped first, since an exited but unreaped leader still answers the probe below.
-        let leader_exited = matches!(self.child.try_wait(), Ok(Some(_)));
+        let _ = self.child.try_wait();
 
-        let Some(process_group_id) = self.process_group_id else {
-            return leader_exited;
-        };
-
-        // Signal 0 delivers nothing and only asks whether any process is there to receive.
-        // Safe for the same reason as `signal_process_group`.
-        let probe = unsafe { libc::killpg(process_group_id, 0) };
-
-        probe == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-    }
-
-    fn signal_process_group(&self, signal: libc::c_int) {
-        signal_process_group(self.process_group_id, signal);
+        self.process_group.is_gone()
     }
 
 }
@@ -116,21 +105,11 @@ impl TaskRunAttemptChild {
 
 /// `TaskRunAttemptChild::kill_process_group` for a child that never became one: the
 /// dispatcher's, when it cannot hand over a command it has already spawned.
-pub async fn kill_process_group(process_group_id: Option<i32>, child: &mut Child) {
+pub async fn kill_process_group(process_group: &ProcessTree, child: &mut Child) {
 
-    signal_process_group(process_group_id, libc::SIGKILL);
+    process_group.kill();
 
     let _ = child.kill().await;
-}
-
-
-fn signal_process_group(process_group_id: Option<i32>, signal: libc::c_int) {
-
-    if let Some(process_group_id) = process_group_id {
-        // Safe: killpg only delivers a signal, and a group that is already gone
-        // reports ESRCH, which is exactly the state we wanted.
-        unsafe { libc::killpg(process_group_id, signal) };
-    }
 }
 
 
@@ -251,7 +230,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command(
             job_run.id,
-            &format!("sleep 30 & echo $! > {}; wait", pid_file.display()),
+            &format!("sleep 30 & {}; wait", crate::test_support::write_pid_of("$!", &pid_file)),
             3600,
         ).await;
 
@@ -275,6 +254,8 @@ mod tests {
 
     /// Every command gets SIGTERM together and the same grace, so shutting down with a
     /// cooperative command costs the moment it takes to exit, not the whole grace.
+    // Unix only: the command traps SIGTERM, and Windows has no signal to send it (see process_tree).
+    #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_lets_a_command_exit_cleanly_before_the_grace_runs_out() {
 
@@ -289,7 +270,7 @@ mod tests {
 
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("trap 'echo cleaned > {}; exit 0' TERM; echo ready > {}; while true; do sleep 0.1; done", cleaned.display(), ready.display()),
+            &format!("trap 'echo cleaned > {}; exit 0' TERM; echo ready > {}; while true; do sleep 0.1; done", crate::test_support::sh_path(&cleaned), crate::test_support::sh_path(&ready)),
             chrono::Utc::now() + chrono::TimeDelta::seconds(3600),
         ).await;
 
@@ -302,6 +283,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&cleaned).unwrap().trim(), "cleaned");
     }
 
+    // Unix only: the command traps SIGTERM, and Windows has no signal to send it (see process_tree).
+    #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_kills_a_command_that_ignores_sigterm_once_the_grace_runs_out() {
 
@@ -315,7 +298,7 @@ mod tests {
 
         db.spawn_running_child(
             &task_run_attempt,
-            &format!("trap '' TERM; echo $$ > {}; while true; do sleep 0.1; done", pid_file.display()),
+            &format!("trap '' TERM; {}; while true; do sleep 0.1; done", crate::test_support::write_pid_of("$$", &pid_file)),
             chrono::Utc::now() + chrono::TimeDelta::seconds(3600),
         ).await;
 

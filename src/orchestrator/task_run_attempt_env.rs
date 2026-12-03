@@ -174,6 +174,12 @@ mod tests {
     use crate::crud::task_run::TaskRunStatus;
     use crate::crud::task_run_attempt::TaskRunAttemptStatus;
 
+    /// A path as these tests write it. A Windows path joins its parts with backslashes, and
+    /// the paths below are asserted whole, so they are compared with forward slashes.
+    fn slashed(path: &str) -> String {
+        path.replace('\\', "/")
+    }
+
     /// The run directory the tests below build paths under - `job_run` is run 7, and
     /// `run_dir::job_run_dir` is the function that really derives this.
     fn run_dir() -> PathBuf {
@@ -295,7 +301,7 @@ mod tests {
             &BTreeMap::new(),
         ).unwrap();
 
-        assert_eq!(env.get("FLOWLITE_PROJECT_DIR").unwrap(), "/srv/flowlite");
+        assert_eq!(slashed(env.get("FLOWLITE_PROJECT_DIR").unwrap()), "/srv/flowlite");
     }
 
     #[test]
@@ -477,7 +483,7 @@ mod tests {
         ).unwrap();
 
         assert_eq!(
-            env.get("FLOWLITE_TASK_OUTPUT").unwrap(),
+            slashed(env.get("FLOWLITE_TASK_OUTPUT").unwrap()),
             "/srv/flowlite/.flowlite/runs/7/.output/extract.2",
         );
     }
@@ -498,7 +504,7 @@ mod tests {
         ).unwrap();
 
         assert_eq!(
-            env.get("FLOWLITE_TASK_OUTPUT").unwrap(),
+            slashed(env.get("FLOWLITE_TASK_OUTPUT").unwrap()),
             "/srv/flowlite/.flowlite/runs/7/.output/extract.2",
         );
     }
@@ -521,7 +527,7 @@ mod tests {
         ).unwrap();
 
         assert_eq!(
-            env.get("FLOWLITE_INPUT_PLAN").unwrap(),
+            slashed(env.get("FLOWLITE_INPUT_PLAN").unwrap()),
             "/srv/flowlite/.flowlite/runs/7/.output/plan.1",
         );
     }
@@ -696,8 +702,8 @@ mod tests {
             &map(&[]),
         ).unwrap();
 
-        assert_eq!(env.get("FLOWLITE_PREVIOUS_ATTEMPT_LOG").unwrap(), "/srv/flowlite/.flowlite/runs/7/.output/extract.1.log");
-        assert_eq!(env.get("FLOWLITE_PREVIOUS_ATTEMPT_OUTPUT").unwrap(), "/srv/flowlite/.flowlite/runs/7/.output/extract.1");
+        assert_eq!(slashed(env.get("FLOWLITE_PREVIOUS_ATTEMPT_LOG").unwrap()), "/srv/flowlite/.flowlite/runs/7/.output/extract.1.log");
+        assert_eq!(slashed(env.get("FLOWLITE_PREVIOUS_ATTEMPT_OUTPUT").unwrap()), "/srv/flowlite/.flowlite/runs/7/.output/extract.1");
     }
 
     /// A task's own `env:` cannot plant a previous attempt that never happened.
@@ -722,7 +728,7 @@ mod tests {
             &map(&[]),
         ).unwrap();
 
-        assert_eq!(env.get("FLOWLITE_PREVIOUS_ATTEMPT_LOG").unwrap(), "/srv/flowlite/.flowlite/runs/7/.output/extract.1.log");
+        assert_eq!(slashed(env.get("FLOWLITE_PREVIOUS_ATTEMPT_LOG").unwrap()), "/srv/flowlite/.flowlite/runs/7/.output/extract.1.log");
         assert!(!env.contains_key("FLOWLITE_PREVIOUS_ATTEMPT_OUTPUT"));
     }
 

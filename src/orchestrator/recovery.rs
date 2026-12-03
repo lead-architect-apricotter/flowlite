@@ -98,10 +98,22 @@ fn kill_orphan_process_group(
         return false;
     }
 
-    // Safe: killpg only delivers a signal, and a group that has already gone reports ESRCH.
-    let killed = unsafe { libc::killpg(process_group_id as i32, libc::SIGKILL) };
+    kill_group(process_group_id)
+}
 
-    killed == 0
+/// Safe: killpg only delivers a signal, and a group that has already gone reports ESRCH.
+#[cfg(unix)]
+fn kill_group(process_group_id: i64) -> bool {
+    unsafe { libc::killpg(process_group_id as i32, libc::SIGKILL) == 0 }
+}
+
+/// A command started by an earlier flowlite is never found again on Windows, and needs no
+/// finding: its job object is closed with the flowlite that made it, which ends everything
+/// in it (see `process_tree`). A pid alone cannot name a job, and a pid is recycled, so
+/// nothing is killed by one here.
+#[cfg(windows)]
+fn kill_group(_process_group_id: i64) -> bool {
+    false
 }
 
 /// When the machine last booted, or None where that cannot be read — which makes the guard
@@ -154,7 +166,7 @@ pub fn system_boot_time() -> Option<DateTime<Utc>> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[expect(
     clippy::await_holding_lock,
     reason = "a test holds the environment lock for its whole run, on purpose - see test_support",

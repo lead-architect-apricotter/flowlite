@@ -185,18 +185,37 @@ impl ServeCmd {
 }
 
 
-/// Resolves on Ctrl-C or SIGTERM, whichever arrives first.
+/// Resolves on Ctrl-C or the platform's request to stop: SIGTERM on Unix; on Windows
+/// Ctrl-Break, closing the console window, and logoff or system shutdown.
 async fn shutdown_signal() {
 
     let ctrl_c = async {
         tokio::signal::ctrl_c().await.expect("Failed to listen for Ctrl-C");
     };
 
+    #[cfg(unix)]
     let terminate = async {
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("Failed to listen for SIGTERM")
             .recv()
             .await;
+    };
+
+    #[cfg(windows)]
+    let terminate = async {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+
+        let mut ctrl_break = ctrl_break().expect("Failed to listen for Ctrl-Break");
+        let mut ctrl_close = ctrl_close().expect("Failed to listen for a console close");
+        let mut ctrl_logoff = ctrl_logoff().expect("Failed to listen for logoff");
+        let mut ctrl_shutdown = ctrl_shutdown().expect("Failed to listen for shutdown");
+
+        tokio::select! {
+            _ = ctrl_break.recv() => {}
+            _ = ctrl_close.recv() => {}
+            _ = ctrl_logoff.recv() => {}
+            _ = ctrl_shutdown.recv() => {}
+        }
     };
 
     tokio::select! {

@@ -10,6 +10,8 @@ use crate::crud::task_run_attempt_output::{
     InsertTaskRunAttemptOutputData, InsertTaskRunAttemptOutputDataInput, SelectTaskRunAttemptOutputsData,
     SelectTaskRunAttemptOutputsDataFilter, SelectTaskRunAttemptOutputsDataSort, TaskRunAttemptOutputStream,
 };
+use crate::orchestrator::process_tree::ProcessTree;
+use crate::orchestrator::shell;
 use crate::orchestrator::task_run_attempt_children::{kill_process_group, TaskRunAttemptChild, TaskRunAttemptChildren};
 use crate::orchestrator::task_run_attempt_env::{build_task_run_attempt_env, PreviousAttemptFiles};
 use crate::app_config::AppConfig;
@@ -331,7 +333,12 @@ impl TaskRunAttemptDispatcher {
             Err(error) => return self.set_to_failed_to_start(task_run_attempt, &error).await,
         };
 
-        let mut command = tokio::process::Command::new("sh");
+        // Nothing is recorded yet, so a shell that cannot be found fails the attempt the
+        // way a spawn the OS refused does, below.
+        let mut command = match shell::command(&self.app_config.orchestrator.shell) {
+            Ok(command) => command,
+            Err(error) => return self.set_to_failed_to_start(task_run_attempt, &error).await,
+        };
 
         // The child's FLOWLITE_ namespace belongs to flowlite, and is stated rather than
         // inherited. `Command::envs` is an overlay - it cannot unset what this server was
@@ -363,11 +370,7 @@ impl TaskRunAttemptDispatcher {
             // a read nobody answers, holding a slot until the timeout kills it; an EOF is
             // what a CLI reads as non-interactive - which is what an empty `stdin:` still
             // gets, since a pipe closed without a byte in it ends the same way.
-            .stdin(if task_run.stdin.is_empty() { Stdio::null() } else { Stdio::piped() })
-            // Its own process group, so a timeout or a stop can signal the command's whole
-            // process tree rather than only the sh that flowlite spawned. The group id is
-            // this child's pid; TaskRunAttemptMonitor kills by it.
-            .process_group(0);
+            .stdin(if task_run.stdin.is_empty() { Stdio::null() } else { Stdio::piped() });
 
         // Empty means the run's own directory, which is what makes two concurrent runs of
         // one job stop editing one directory. A task that really does want a fixed place -
@@ -402,7 +405,10 @@ impl TaskRunAttemptDispatcher {
             },
         ).await?;
 
-        let spawned = command.spawn()
+        // In a tree of its own, so a timeout or a stop can end the command's whole process
+        // tree rather than only the shell that flowlite spawned; TaskRunAttemptMonitor ends
+        // it through the `ProcessTree` kept with the child.
+        let spawned = ProcessTree::spawn(&mut command)
             .with_context(|| format!(
                 "Failed to spawn task '{}' in working directory {}",
                 task_run.task_id,
@@ -412,8 +418,8 @@ impl TaskRunAttemptDispatcher {
         // Nothing was started, so the intent goes first, before the failure is recorded:
         // if recording it fails, the attempt is left Queued for the next pass to try again,
         // where an intent left behind would settle it Invalid and cost it its retries.
-        let mut child = match spawned {
-            Ok(child) => child,
+        let (mut child, process_group) = match spawned {
+            Ok(spawned) => spawned,
             Err(error) => {
                 self.crud.update_task_run_attempts(
                     &*self.conn_pool,
@@ -434,14 +440,14 @@ impl TaskRunAttemptDispatcher {
             },
         };
 
-        // The group id is this child's pid, `process_group(0)` having made it a group
-        // leader. Read before the child moves into the map, where ownership of it ends.
-        let process_group_id = child.id().map(|pid| pid as i32);
+        // The group id is this child's pid. Read before the child moves into the map,
+        // where ownership of it ends.
+        let process_group_id = process_group.id();
 
         // Both are piped above, so this does not happen; but a command that has been
         // spawned is killed rather than left running with nothing to time it out or stop it.
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            kill_process_group(process_group_id, &mut child).await;
+            kill_process_group(&process_group, &mut child).await;
 
             anyhow::bail!("Failed to get stdout or stderr of task: {}", task_run_attempt.task_id);
         };
@@ -496,7 +502,7 @@ impl TaskRunAttemptDispatcher {
 
         let running_task_run_attempt = TaskRunAttemptChild {
             child,
-            process_group_id,
+            process_group,
             chunks,
             readers,
             times_out_at,
@@ -517,7 +523,7 @@ impl TaskRunAttemptDispatcher {
                 },
                 input: UpdateTaskRunAttemptsDataInput {
                     status: Some(TaskRunAttemptStatus::Running),
-                    process_group_id: Some(process_group_id.map(i64::from)),
+                    process_group_id: Some(Some(i64::from(process_group_id))),
                     ..Default::default()
                 },
             },
@@ -792,7 +798,25 @@ mod tests {
     use crate::test_support::{a_stdin_nothing_writes_to, read_command_file};
     use crate::test_support::{reading_the_environment, writing_the_environment};
     use std::collections::BTreeMap;
-    use std::os::unix::ffi::OsStringExt;
+
+    /// `NOT_UTF8_` and then a byte (Unix) or a lone surrogate (Windows) that no valid text
+    /// can spell, each platform's way of being undecodable.
+    #[cfg(unix)]
+    fn a_name_that_is_not_unicode() -> std::ffi::OsString {
+        use std::os::unix::ffi::OsStringExt;
+
+        std::ffi::OsString::from_vec(b"NOT_UTF8_\xff".to_vec())
+    }
+
+    #[cfg(windows)]
+    fn a_name_that_is_not_unicode() -> std::ffi::OsString {
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut name: Vec<u16> = "NOT_UTF8_".encode_utf16().collect();
+        name.push(0xD800);
+
+        std::ffi::OsString::from_wide(&name)
+    }
 
     /// Calls `should_stay_queued` rather than the whole chain on purpose: falling through
     /// it spawns a real process, which is what these tests are about avoiding.
@@ -932,7 +956,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command(
             job_run.id,
-            &format!("sleep 1; echo survived > {}", survived.display()),
+            &format!("sleep 1; echo survived > {}", crate::test_support::sh_path(&survived)),
             3600,
         ).await;
 
@@ -1229,7 +1253,7 @@ mod tests {
             job_run.id,
             &format!(
                 "printf '%s' \"$FLOWLITE_PARAM_REGION $PYTHONUNBUFFERED $FLOWLITE_JOB_RUN_ID\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             [("PYTHONUNBUFFERED".to_string(), "1".to_string())].into_iter().collect(),
             "",
@@ -1274,7 +1298,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_secret_env(
             job_run.id,
-            &format!("printf '%s' \"$WAREHOUSE_PW\" > {}", seen_path.display()),
+            &format!("printf '%s' \"$WAREHOUSE_PW\" > {}", crate::test_support::sh_path(&seen_path)),
             [("WAREHOUSE_PW".to_string(), "warehouse_pw".to_string())].into_iter().collect(),
         ).await;
 
@@ -1327,7 +1351,7 @@ mod tests {
             job_run.id,
             &format!(
                 "printf '%s|%s' \"$FLOWLITE_SMTP__PASSWORD\" \"$FLOWLITE_SECRETS__WAREHOUSE_PW\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             std::collections::BTreeMap::new(),
             "",
@@ -1367,7 +1391,7 @@ mod tests {
 
         // A name no valid UTF-8 can spell. Not FLOWLITE_-prefixed: the walk reads every
         // name before it looks at the prefix, so any one of them is enough.
-        let name = std::ffi::OsString::from_vec(b"NOT_UTF8_\xff".to_vec());
+        let name = a_name_that_is_not_unicode();
 
         unsafe { std::env::set_var(&name, "x") };
 
@@ -1379,7 +1403,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_env(
             job_run.id,
-            &format!("printf ok > {}", seen_path.display()),
+            &format!("printf ok > {}", crate::test_support::sh_path(&seen_path)),
             std::collections::BTreeMap::new(),
             "",
         ).await;
@@ -1418,7 +1442,7 @@ mod tests {
             job_run.id,
             &format!(
                 "printf '%s' \"$FLOWLITE_PROJECT_DIR\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             std::collections::BTreeMap::new(),
             "",
@@ -1462,7 +1486,7 @@ mod tests {
             job_run.id,
             &format!(
                 "printf '%s' \"$FLOWLITE_SCHEDULED_AT\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             std::collections::BTreeMap::new(),
             "",
@@ -1500,7 +1524,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command(
             job_run.id,
-            &format!("pwd > {}", seen_path.display()),
+            &crate::test_support::print_working_dir_to(&seen_path),
             3600,
         ).await;
 
@@ -1638,7 +1662,7 @@ mod tests {
             &format!(
                 // Renamed into place, so the file is never read half-written.
                 "{{ cat \"$FLOWLITE_PREVIOUS_ATTEMPT_LOG\"; cat \"$FLOWLITE_PREVIOUS_ATTEMPT_OUTPUT\"; }} > {0}.tmp && mv {0}.tmp {0}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             60,
         ).await;
@@ -1673,7 +1697,7 @@ mod tests {
             job_run.id,
             &format!(
                 "echo \"${{FLOWLITE_PREVIOUS_ATTEMPT_OUTPUT:-unset}} $(cat \"$FLOWLITE_PREVIOUS_ATTEMPT_LOG\")\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             60,
         ).await;
@@ -1719,7 +1743,7 @@ mod tests {
 
         let execute = db.insert_task_run_for_command_depending_on(
             job_run.id,
-            &format!("cat \"$FLOWLITE_INPUT_PLAN\" > {}", seen_path.display()),
+            &format!("cat \"$FLOWLITE_INPUT_PLAN\" > {}", crate::test_support::sh_path(&seen_path)),
             &["plan"],
         ).await;
 
@@ -1748,7 +1772,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_env(
             job_run.id,
-            &format!("pwd > {}", seen_path.display()),
+            &crate::test_support::print_working_dir_to(&seen_path),
             std::collections::BTreeMap::new(),
             &working_dir,
         ).await;
@@ -2000,7 +2024,7 @@ mod tests {
             job_run.id,
             &format!(
                 "read answer; printf '%s' \"read exited $?\" > {}",
-                seen_path.display(),
+                crate::test_support::sh_path(&seen_path),
             ),
             3600,
         ).await;
@@ -2029,7 +2053,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_stdin(
             job_run.id,
-            &format!("cat > {}", seen_path.display()),
+            &format!("cat > {}", crate::test_support::sh_path(&seen_path)),
             "a prompt\nover two lines\n",
         ).await;
 
@@ -2057,7 +2081,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_stdin(
             job_run.id,
-            &format!("cat > {}", seen_path.display()),
+            &format!("cat > {}", crate::test_support::sh_path(&seen_path)),
             "run `date` against $HOME and \"quote\" it",
         ).await;
 
@@ -2091,7 +2115,7 @@ mod tests {
 
         let task_run = db.insert_task_run_for_command_with_stdin(
             job_run.id,
-            &format!("sleep 1; wc -c > {}", seen_path.display()),
+            &format!("sleep 1; wc -c > {}", crate::test_support::sh_path(&seen_path)),
             &stdin,
         ).await;
 
