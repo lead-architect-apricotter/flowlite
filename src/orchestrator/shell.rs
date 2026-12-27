@@ -24,6 +24,37 @@ fn default_shell() -> anyhow::Result<Command> {
     Ok(Command::new("sh"))
 }
 
+/// Whether a PATH directory holds a `bash.exe` that starts WSL rather than a POSIX shell
+/// on this machine. Two of them do, and neither is caught by comparing paths the obvious
+/// way.
+///
+/// `System32\\bash.exe` is the WSL launcher. Windows paths are case-insensitive, but
+/// `Path::starts_with` compares components exactly, and the two spellings genuinely
+/// differ in practice: `SystemRoot` reads `C:\\WINDOWS` while PATH carries
+/// `C:\\Windows\\system32`. An exact comparison therefore lets the launcher through the
+/// filter written to exclude it, and because System32 sits near the front of PATH it is
+/// picked ahead of a real shell further down. A lowercased prefix test is what the
+/// filesystem's own semantics mean here.
+///
+/// `WindowsApps\\bash.exe` is the App Execution Alias for the same launcher. It lives
+/// under the user's LOCALAPPDATA, not under SystemRoot, so no comparison against the
+/// system root can catch it however it is spelled; it has to be named.
+#[cfg(windows)]
+fn launches_wsl(dir: &std::path::Path, system_root: Option<&std::path::Path>) -> bool {
+
+    let lowercase = |path: &std::path::Path| path.as_os_str().to_string_lossy().to_lowercase();
+
+    let dir_lowercase = lowercase(dir);
+
+    if let Some(root) = system_root {
+        if dir_lowercase.starts_with(&lowercase(root)) {
+            return true;
+        }
+    }
+
+    dir_lowercase.ends_with("\\windowsapps") || dir_lowercase.ends_with("/windowsapps")
+}
+
 #[cfg(windows)]
 fn default_shell() -> anyhow::Result<Command> {
     use std::path::PathBuf;
@@ -36,7 +67,7 @@ fn default_shell() -> anyhow::Result<Command> {
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
-        .filter(|dir| !system_root.as_ref().is_some_and(|root| dir.starts_with(root)))
+        .filter(|dir| !launches_wsl(dir, system_root.as_deref()))
         .flat_map(|dir| [dir.join("sh.exe"), dir.join("bash.exe")]);
 
     let git_for_windows = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
