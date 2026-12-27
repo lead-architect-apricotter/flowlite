@@ -165,7 +165,8 @@ impl ServeCmd {
             address: bound.ip().to_string(),
             port: bound.port(),
             started_at: chrono::Utc::now(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            version: concat!(env!("CARGO_PKG_VERSION"), " ", env!("FLOWLITE_BUILD"))
+                .to_string(),
         })?;
 
         // After the bind too, which it should always have been: it claimed to be
