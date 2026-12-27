@@ -1,3 +1,4 @@
+use std::path::Path;
 use axum::extract::{State, Query};
 use axum::response::{Html, IntoResponse};
 use askama::Template;
@@ -6,7 +7,7 @@ use serde::Deserialize;
 
 use crate::router::app::middlewares::session::SignedIn;
 use crate::cron_trigger::CronTrigger;
-use crate::declared::Schedule;
+use crate::declared::{Schedule, schedules_dir};
 use crate::router::app::app_state::AppState;
 use crate::shared::format;
 
@@ -26,6 +27,8 @@ struct SchedulesRouteTemplate {
     /// Who is signed in, for the masthead; None when `[auth]` is not configured.
     signed_in_as: Option<String>,
     schedules: Vec<ScheduleEntry>,
+    /// Where to drop a YAML file, named by the same code the loader reads.
+    schedules_dir: String,
     current_name: Option<String>,
     prev_href: Option<String>,
     next_href: Option<String>,
@@ -106,6 +109,8 @@ pub async fn schedules_route(
 
     let template = SchedulesRouteTemplate {
         current_route: "schedules",
+        schedules_dir: schedules_dir(Path::new(&state.toolkit.app_config.project_dir))
+            .display().to_string(),
         signed_in_as: signed_in.map(|Extension(signed_in)| signed_in.subject),
         schedules: entries,
         current_name: name_like,

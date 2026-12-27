@@ -1,3 +1,4 @@
+use std::path::Path;
 use axum::extract::{State, Query};
 use axum::response::{Html, IntoResponse};
 use askama::Template;
@@ -5,7 +6,7 @@ use axum::Extension;
 use serde::Deserialize;
 
 use crate::router::app::middlewares::session::SignedIn;
-use crate::declared::Job;
+use crate::declared::{Job, jobs_dir};
 use crate::router::app::app_state::AppState;
 
 pub struct JobEntry {
@@ -22,6 +23,8 @@ struct JobsRouteTemplate {
     /// Who is signed in, for the masthead; None when `[auth]` is not configured.
     signed_in_as: Option<String>,
     jobs: Vec<JobEntry>,
+    /// Where to drop a YAML file, named by the same code the loader reads.
+    jobs_dir: String,
     current_name: Option<String>,
     prev_href: Option<String>,
     next_href: Option<String>,
@@ -96,6 +99,8 @@ pub async fn jobs_route(
 
     let template = JobsRouteTemplate {
         current_route: "jobs",
+        jobs_dir: jobs_dir(Path::new(&state.toolkit.app_config.project_dir))
+            .display().to_string(),
         signed_in_as: signed_in.map(|Extension(signed_in)| signed_in.subject),
         jobs: entries,
         current_name: name_like,

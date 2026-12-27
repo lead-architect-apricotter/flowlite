@@ -11,6 +11,19 @@ use crate::yaml_models::schedule_yaml::ScheduleYaml;
 use super::validate::{validate_job_limits, validate_job_notifications, validate_job_tasks};
 
 
+
+/// The one place the project directory's job and schedule folders are named. `load`
+/// reads them, and the empty-state screens tell you where to drop a file; both call
+/// here so a screen cannot name a directory the server does not read. The empty Jobs
+/// screen said `.config/jobs` for exactly as long as these were two separate facts.
+pub fn jobs_dir(project_dir: &Path) -> PathBuf {
+    project_dir.join("jobs")
+}
+
+pub fn schedules_dir(project_dir: &Path) -> PathBuf {
+    project_dir.join("schedules")
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Job {
     pub job_id: String,
@@ -102,7 +115,7 @@ impl Declared {
 
         let mut declared = Declared::default();
 
-        let jobs_dir = project_dir.join("jobs");
+        let jobs_dir = jobs_dir(&project_dir);
         if jobs_dir.exists() {
             for job_path in read_dir_sorted(&jobs_dir)? {
                 if is_yaml_file(&job_path) {
@@ -114,7 +127,7 @@ impl Declared {
         }
 
         // After every job, since a schedule may only name a job some file declared.
-        let schedules_dir = project_dir.join("schedules");
+        let schedules_dir = schedules_dir(&project_dir);
         if schedules_dir.exists() {
             for schedule_path in read_dir_sorted(&schedules_dir)? {
                 if is_yaml_file(&schedule_path) {

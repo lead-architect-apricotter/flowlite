@@ -45,7 +45,7 @@
     <p class="empty__do">Clear the search to see every schedule.</p>
     {% else %}
     <p>No schedules defined yet.</p>
-    <p class="empty__do">Drop a YAML file into <span class="empty__cmd">.config/schedules</span> and restart the server.</p>
+    <p class="empty__do">Drop a YAML file into <span class="empty__cmd">{{ schedules_dir }}</span> and restart the server.</p>
     {% endif %}
 </div>
 {% else %}
