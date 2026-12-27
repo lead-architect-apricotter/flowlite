@@ -33,7 +33,7 @@
     <p class="empty__do">Clear the search to see every job.</p>
     {% else %}
     <p>No jobs defined yet.</p>
-    <p class="empty__do">Drop a YAML file into <span class="empty__cmd">.config/jobs</span> and restart the server.</p>
+    <p class="empty__do">Drop a YAML file into <span class="empty__cmd">{{ jobs_dir }}</span> and restart the server.</p>
     {% endif %}
 </div>
 {% else %}

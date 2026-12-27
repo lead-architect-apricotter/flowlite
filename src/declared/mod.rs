@@ -7,4 +7,6 @@ mod secret_env;
 mod validate;
 
 pub use crate::declared::ad_hoc_job::JobIdAlreadyInstalled;
-pub use crate::declared::declared::{Declared, Job, Schedule, ScheduleJob, Task};
+pub use crate::declared::declared::{
+    Declared, Job, Schedule, ScheduleJob, Task, jobs_dir, schedules_dir,
+};
